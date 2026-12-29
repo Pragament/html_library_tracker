@@ -12,7 +12,7 @@ Production: **https://library.technikh.com** (see [CNAME](CNAME)).
 - **Lending:** record borrow and return transactions using autocomplete, manual lookup, or camera scanning. Returns must match the current borrower.
 - **History:** archive transactions with a reason and view their revision history. Books also store revision records.
 - **Reports:** book status chart, monthly transaction counts, and a searchable catalog report.
-- **Settings:** the school database (with **Import from this browser**), CSV export, archive reasons. With Google sign-in: CSV import/export and clearing local library records.
+- **Settings:** the school database (with **Import from this browser**), CSV export, archive reasons. For admins: **Bulk import** of books, kits and materials. With Google sign-in: CSV export, student CSV import and clearing local library records.
 - **Sign-in:** librarian school PIN + email (school database), student school sign-in, and Google sign-in through Firebase Authentication.
 
 ## Run locally
@@ -52,7 +52,7 @@ These sit next to the Google sign-in and the admission + phone student login, wh
 The school's Supabase project is found from the school PIN ([school-connection.js](school-connection.js)); there is no Supabase URL or key to type, and none is stored by this app. The tables and rules are in the backend repository (`expressjs_api_erp_supabase`, migration `013_library_books_loans.sql`): `library_books`, `library_copies`, `library_loans`, `library_reservations`. Row-level security lets only the school's librarians (app `library`, role `librarian`/`admin`/`super_admin`) and Ledger admins read and change them.
 
 **Librarians** (signed in with *Librarian: school PIN + email*; [library-cloud.js](library-cloud.js)):
-- **Catalog:** one row per physical copy. Add a book with its first copy's accession number, add more copies (➕), edit the book (✏️), archive or restore a copy. Books with the same ISBN are one book: add a copy instead of a second book.
+- **Catalog:** one row per physical copy. A book with no active copy (no copies, or only archived ones) is marked **Out of stock** and has an **Add copy** button; a book whose copies are all on loan is not out of stock. The *Out of stock* filter lists each such title once, and the dashboard shows how many there are. Archived copies keep their own rows. Add a book with its first copy's accession number, add more copies (➕), edit the book (✏️), archive or restore a copy. Books with the same ISBN are one book: add a copy instead of a second book.
 - **Loans:** issue (📤) and return (📥) from the catalog or **Borrow / Return**. The due date is set by the database: 14 days after issue. Overdue loans are marked in the catalog, the loans list (Transactions tab, with an *Overdue* filter), the Reservations tab and the dashboard. There are no fines.
 - **Reservations:** approve, issue (uses a free copy of that book) or cancel.
 - **Students** come from the school Ledger and are read-only here. They are found through functions from backend migration `014_library_find_students.sql`, which work for library-only librarians too: `library_find_students` searches as you type (2 or more letters of a name or the start of an admission number; the issue form, the dashboard's student search and the Students page), and `library_get_students` gives the names on existing loans and reservations (50 ids per call, kept in memory until sign-out). `library_count_students` gives the number of active students for the dashboard's "Students (N)" and the Students page's "Total Students" (only a number, no names); if it is refused or not there, those show "—" / blank. The app never reads the `students` table itself. If migration 014 is not applied yet, the student boxes say "ask the admin to run migration 014" and loans show `Student #xxxxxx`.
@@ -85,25 +85,44 @@ admission,name,class
 00124,Ravi Shah,7B
 ```
 
-Existing students with the same ID are updated. The student step in **Import All CSV** instead requires headers named `id` and `name`, with optional `class`.
+Existing students with the same ID are updated. **Import students CSV** (Settings) instead requires headers named `id` and `name`, with optional `class`.
 
-### Books
+### Books, kits and materials: Bulk import
 
-Book import requires `title`. Supported optional fields are `id`, `author`, `isbn`, `status`, `tags`, and `borrowedBy`. Missing IDs are generated; matching IDs update existing books. Use `available`, `borrowed`, or `archived` for status and semicolons between tags:
+Only for an admin of the school library or the Ledger, signed in with the school PIN + email: **Settings > Bulk import**, or **Import** in the Catalog. It needs backend migration 016 (`library_import_catalog`). It replaces the old book import of the Google sign-in mode.
+
+1. Download the template or use your own CSV file, with at most 5000 rows.
+2. Choose the file. The preview shows what is new, what is already there and which rows have a problem. Nothing is saved yet.
+3. **Import now** saves what is new. Problem rows can be downloaded, corrected and imported again.
+
+| Column | |
+| --- | --- |
+| `type` | `book`, `kit` or `material`. A file with a `title` column and no `type` column is a list of books. |
+| `name` (or `title`) | Needed in every row. |
+| `author`, `isbn`, `tags` | For books. Put `;` between tags. |
+| `unit`, `class`, `subject`, `contents`, `returnable` | For kits and materials. `returnable` is yes or no; empty means yes. |
 
 ```csv
-id,title,author,isbn,status,tags,borrowedBy
-bk_001,Example Book,Example Author,9780000000000,available,fiction;class6,
+type,name,author,isbn,tags,unit,class,subject,contents,returnable
+book,Example Book,Example Author,9780000000002,fiction;class6,,,,,yes
+kit,Example Science Kit,,,,box,6,Science,"1 magnet, 2 wires, 1 bulb",yes
 ```
+
+- **Stock always starts at 0.** A `stock`, `quantity` or `copies` column is not used. New books are **Out of stock** until a librarian adds a copy.
+- **Duplicates are listed and not added**, whether they are already in the library or twice in the file. Capitals and extra spaces do not matter. Books match on ISBN, or on title and author when one of the two has no ISBN; the same title with two different ISBNs is two books. Kits and materials match on type and name.
+- What is already in the library, and its stock, never changes.
 
 In the book editor, enter tags with leading hashes, such as `#fiction #class6`. CSV tag values omit the hashes.
 
-### Export and import limitations
+### Export and import notes
 
 - **Export All CSV** downloads separate books, students, and transactions files.
-- **Import All CSV** imports books and students only; transaction CSV import is not implemented.
-- CSV parsing uses simple comma and newline splitting, and export does not escape values. Avoid commas and line breaks inside field values; quoted CSV fields are not supported.
-- CSV exports omit revision arrays and some timestamps. Book import generates new timestamps and an import revision, so CSV is not a complete history backup.
+- With Google sign-in, only students can be imported from CSV.
+- Reading and writing CSV is done by [library-csv.js](library-csv.js). A value may contain commas, line breaks and quote marks when it is inside double quotes, with each quote mark in the value written twice: `"Rama, ""the brave"" King"`. Export adds these quotes by itself.
+- Windows and Unix line endings, a UTF-8 byte order mark and blank lines are accepted. Missing cells at the end of a row count as empty; cells beyond the last header are ignored.
+- If a quote mark is missing or in the wrong place, the file is still imported and a message names the line to check.
+- Exported text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front, so Excel does not run it as a formula. Import takes that `'` away again. Plain numbers such as `-5` are not changed.
+- CSV exports omit revision arrays and some timestamps, so CSV is not a complete history backup.
 
 ## Storage and behavior notes
 
@@ -127,6 +146,8 @@ All runtime dependencies are loaded directly in `index.html`:
 - [index.html](index.html): application UI, styles, and logic.
 - School PIN sign-in: see the section above.
 - [library-cloud.js](library-cloud.js), [library-import.js](library-import.js), [library-student-api.js](library-student-api.js): school database screens, import, student library calls.
+- [library-catalog-import.js](library-catalog-import.js): reads a bulk import file. Tests: `node --test test/library_catalog_import.test.cjs` and `node test/library_bulk_import_browser.cjs`.
+- [library-csv.js](library-csv.js): reads and writes CSV files. Tests: `node --test test/library_csv.test.cjs`.
 - [SUPABASE_SCHEMA.md](SUPABASE_SCHEMA.md): where the database schema lives now.
 - [LICENSE](LICENSE): GNU Affero General Public License, version 3.
 

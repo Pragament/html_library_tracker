@@ -9,15 +9,16 @@
    library_count_students (one number for the dashboard count and "Total Students").
    They work for library-only librarians too, return only id / admission no. / name / class / section / roll no.,
    and nothing reads the students table directly.
-   Needs library-import.js, and the page's own state, toast(), setupAutocomplete(), downloadCSV() and Chart. */
+   Needs library-import.js, library-csv.js, library-catalog-import.js, and the page's own state, toast(),
+   setupAutocomplete(), downloadCSV() and Chart. */
 (function () {
     'use strict';
-    const L = window.LibraryImport;
+    const L = window.LibraryImport, B = window.LibraryCatalogImport;
     const esc = L.escapeHtml;
     const $ = id => document.getElementById(id);
     const LOAN_COLS = 'id,copy_id,student_id,issued_at,due_at,returned_at,issued_by';
-    const STATUS_LABEL = { available: 'available', borrowed: 'on loan', overdue: 'overdue', archived: 'archived', none: 'no copies' };
-    const BADGE = { available: 'badge-available', borrowed: 'badge-borrowed', overdue: 'badge-archived', archived: 'badge-archived', none: 'badge-archived' };
+    const STATUS_LABEL = { available: 'available', borrowed: 'on loan', overdue: 'overdue', archived: 'archived', none: 'Out of stock' };
+    const BADGE = { available: 'badge-available', borrowed: 'badge-borrowed', overdue: 'badge-archived', archived: 'badge-archived', none: 'badge-out' };
 
     let active = false, pendingImport = null, loadSeq = 0;
     const data = blank();
@@ -30,6 +31,17 @@
         const { data: rows, error } = await request;
         if (error) throw error;
         return rows;
+    }
+    // Supabase gives at most 1,000 rows per request, so a long list is read page by page. A missing page of copies
+    // would make their books look out of stock. The order must be the same every time: end it with a unique column.
+    const PAGE_ROWS = 1000;
+    async function qAll(build) {
+        const all = [];
+        for (;;) {
+            const page = (await q(build().range(all.length, all.length + PAGE_ROWS - 1))) || [];
+            all.push(...page);
+            if (page.length < PAGE_ROWS) return all;
+        }
     }
     function friendly(error) {
         const code = error && error.code, msg = String((error && error.message) || '');
@@ -55,9 +67,9 @@
         if (!data.schoolId) data.schoolId = await q(sb.rpc('ledger_school_id'));
         if (!data.userId) { const { data: u } = await sb.auth.getUser(); data.userId = u && u.user ? u.user.id : null; }
         const [books, copies, openLoans, pastLoans, reservations, studentTotal] = await Promise.all([
-            q(sb.from('library_books').select('id,title,author,isbn,tags,created_at').order('title').limit(5000)),
-            q(sb.from('library_copies').select('id,book_id,accession_no,status,created_at').order('accession_no').limit(10000)),
-            q(sb.from('library_loans').select(LOAN_COLS).is('returned_at', null).order('due_at').limit(5000)),
+            qAll(() => sb.from('library_books').select('id,title,author,isbn,tags,created_at').order('title').order('id')),
+            qAll(() => sb.from('library_copies').select('id,book_id,accession_no,status,created_at').order('accession_no').order('id')),
+            qAll(() => sb.from('library_loans').select(LOAN_COLS).is('returned_at', null).order('due_at').order('id')),
             q(sb.from('library_loans').select(LOAN_COLS).not('returned_at', 'is', null).order('returned_at', { ascending: false }).limit(300)),
             q(sb.from('library_reservations').select('id,book_id,student_id,status,loan_id,created_at,updated_at').order('created_at', { ascending: false }).limit(500)),
             countStudents(sb),
@@ -179,15 +191,21 @@
         return loanState(loan) === 'overdue' ? 'overdue' : 'borrowed';
     }
     function freeCopies(bookId) { return data.copies.filter(c => c.book_id === bookId && c.status !== 'archived' && !openLoanOf(c.id)); }
+    // Books with no active copy: none at all, or only archived ones. A copy on loan still counts as stock.
+    function outOfStockIds() {
+        const stocked = new Set(data.copies.filter(c => c.status !== 'archived').map(c => c.book_id));
+        return new Set(data.books.filter(b => !stocked.has(b.id)).map(b => b.id));
+    }
     // One row per physical copy (like one local book record), plus books that have no copy yet.
     function rows() {
+        const withCopy = new Set(data.copies.map(c => c.book_id));
         const out = data.copies.map(c => {
             const book = bookOf(c.book_id) || { title: '(unknown book)', tags: [] };
             const loan = openLoanOf(c.id);
             return { copyId: c.id, bookId: c.book_id, accession: c.accession_no, title: book.title, author: book.author || '', isbn: book.isbn || '',
                 tags: book.tags || [], status: copyStatus(c), loan, createdAt: c.created_at };
         });
-        for (const b of data.books) if (!data.copies.some(c => c.book_id === b.id)) {
+        for (const b of data.books) if (!withCopy.has(b.id)) {
             out.push({ copyId: null, bookId: b.id, accession: '', title: b.title, author: b.author || '', isbn: b.isbn || '', tags: b.tags || [], status: 'none', loan: null, createdAt: b.created_at });
         }
         return out;
@@ -212,6 +230,9 @@
         $('statBooks').textContent = all.length;
         $('statBorrowed').textContent = onLoan;
         $('statAvailable').textContent = all.filter(r => r.status === 'available').length;
+        const out = outOfStockIds().size;
+        $('outOfStockNote').hidden = !out;
+        $('outOfStockNote').textContent = out ? `${out} book title${out === 1 ? ' is' : 's are'} out of stock` : '';
         $('studentCount').textContent = data.studentTotal == null ? '' : `(${data.studentTotal})`;
         const overdue = data.openLoans.filter(l => loanState(l) === 'overdue').length;
         const events = [];
@@ -242,8 +263,9 @@
     // ---------- Catalog ----------
     function renderCatalog() {
         const search = $('catalogSearch').value.toLowerCase(), filter = $('catalogFilter').value, sort = $('catalogSort').value;
+        const out = outOfStockIds();
         let list = rows().filter(r => {
-            const status = r.status === 'overdue' ? 'borrowed' : r.status;
+            const status = out.has(r.bookId) && filter === 'none' ? 'none' : r.status === 'overdue' ? 'borrowed' : r.status;
             if (filter !== 'all' && status !== filter) return false;
             if (!search) return true;
             const who = r.loan ? studentLabel(r.loan.student_id) : '';
@@ -251,24 +273,44 @@
         });
         const key = r => sort === 'createdAt' ? new Date(r.createdAt || 0).getTime() : String(r[sort] || '').toLowerCase();
         list.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : String(a.accession).localeCompare(String(b.accession), undefined, { numeric: true })));
+        // A book with only archived copies keeps one row per copy. The first row shown says "Out of stock" for the
+        // whole book, and the "Out of stock" filter shows only that row, so each title is there once.
+        const lead = new Map();
+        for (const r of list) if (out.has(r.bookId) && !lead.has(r.bookId)) lead.set(r.bookId, r);
+        const isLead = r => lead.get(r.bookId) === r;
+        if (filter === 'none') list = list.filter(isLead);
         const body = $('catalogBody');
         if (!data.loaded) { body.innerHTML = '<tr><td colspan="6" class="text-center text-muted">Loading the school library…</td></tr>'; return; }
         if (!list.length) { body.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No books found.</td></tr>'; return; }
         body.innerHTML = list.map(r => {
             const tags = r.tags.map(t => `<span class="tag tag-#">#${esc(t)}</span>`).join(' ');
             const who = r.loan ? `${esc(studentLabel(r.loan.student_id))}<br><span class="text-muted text-sm">due ${esc(L.formatDate(r.loan.due_at))}</span>` : '—';
-            const actions = [btn('edit-book', r.bookId, '✏️', 'btn-outline', 'Edit book'), btn('add-copy', r.bookId, '➕', 'btn-outline', 'Add a copy')];
+            const edit = btn('edit-book', r.bookId, '✏️', 'btn-outline', 'Edit book');
+            const actions = isLead(r) ? [btn('add-copy', r.bookId, '+ Add copy', 'btn-primary'), edit] : [edit, btn('add-copy', r.bookId, '➕', 'btn-outline', 'Add a copy')];
+            let status = badge(r.status);
+            if (isLead(r) && r.copyId) {
+                const n = data.copies.filter(c => c.book_id === r.bookId).length;
+                status = `${badge('none')} ${status}${n > 1 ? `<br><span class="text-muted text-sm">All ${n} copies are archived</span>` : ''}`;
+            }
+            const blank = empty => empty ? ' class="cloud-blank"' : ''; // left out on phones
             if (r.status === 'available') actions.push(btn('issue', r.copyId, '📤', 'btn-primary', 'Issue'), btn('archive-copy', r.copyId, '📦', 'btn-danger', 'Archive copy'));
             if (r.status === 'borrowed' || r.status === 'overdue') actions.push(btn('return', r.loan.id, '📥', 'btn-warning', 'Return'));
             if (r.status === 'archived') actions.push(btn('restore-copy', r.copyId, '♻️', 'btn-outline', 'Restore copy'));
             return `<tr data-copy="${esc(r.copyId || '')}">
                 <td><strong>${esc(r.title)}</strong>${r.accession ? `<br><span class="text-muted text-sm">Copy #${esc(r.accession)}</span>` : ''}${r.isbn ? `<br><span class="text-muted text-sm">ISBN: ${esc(r.isbn)}</span>` : ''}</td>
-                <td>${esc(r.author || '—')}</td>
-                <td>${badge(r.status)}</td>
-                <td>${tags || '—'}</td>
-                <td>${who}</td>
+                <td${blank(!r.author)}>${esc(r.author || '—')}</td>
+                <td>${status}</td>
+                <td${blank(!tags)}>${tags || '—'}</td>
+                <td${blank(!r.loan)}>${who}</td>
                 <td class="cloud-actions">${actions.join(' ')}</td></tr>`;
         }).join('');
+    }
+
+    // The "Out of stock" filter is only there in the school-database mode.
+    function setCatalogOptions(cloud) {
+        const select = $('catalogFilter'), option = select.querySelector('option[value="none"]');
+        if (cloud && !option) select.add(new Option(STATUS_LABEL.none, 'none'));
+        else if (!cloud && option) option.remove(); // if it was chosen, the browser goes back to "All"
     }
 
     // ---------- Loans (Transactions page) ----------
@@ -587,13 +629,12 @@
         }
     }
     function exportCsv() {
-        const cell = v => { const s = String(v == null ? '' : v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
         const head = ['accession_no', 'title', 'author', 'isbn', 'status', 'tags', 'borrowed_by_admission', 'due_at'];
         const out = rows().filter(r => r.copyId).map(r => {
             const s = r.loan && studentCache.get(r.loan.student_id);
-            return [r.accession, r.title, r.author, r.isbn, r.status, r.tags.join(';'), s ? s.admission : '', r.loan ? r.loan.due_at : ''].map(cell);
+            return [r.accession, r.title, r.author, r.isbn, r.status, r.tags.join(';'), s ? s.admission : '', r.loan ? r.loan.due_at : ''];
         });
-        downloadCSV([head, ...out], 'library_catalog.csv');
+        downloadCSV([head, ...out], 'library_catalog.csv'); // quoting and formula safety: library-csv.js
         toast('📤 Catalog exported.', 'success');
     }
 
@@ -635,6 +676,96 @@
     }
     function closeImport() { pendingImport = null; $('importPreview').innerHTML = ''; }
 
+    // ---------- Bulk import of books, kits and materials (admins, backend migration 016) ----------
+    // library-catalog-import.js reads the file; library_import_catalog finds the duplicates and saves. bulk is the
+    // file that was checked: {built, problems, sent}. bulkSeq changes when it is forgotten, so a late answer is ignored.
+    let bulk = null, bulkSeq = 0;
+    async function askBulkAdmin() {
+        const sid = session;
+        let admin = false;
+        try { admin = (await q(client().rpc('library_is_admin'))) === true; }
+        catch (e) { console.warn('Library cloud: admin check:', e && (e.code || e.message)); }
+        if (active && sid === session) showBulk(admin);
+    }
+    function showBulk(on) { $('bulkImport').hidden = !on; $('bulkOpenBtn').hidden = !on; }
+    function resetBulk(status = '') {
+        bulk = null; bulkSeq++;
+        $('bulkPreview').innerHTML = '';
+        $('bulkActions').hidden = true;
+        setBulkBusy(false);
+        $('bulkStatus').textContent = status;
+    }
+    function setBulkBusy(on) { for (const id of ['bulkConfirmBtn', 'bulkCancelBtn', 'bulkChooseBtn']) $(id).disabled = on; }
+    function bulkError(error) {
+        if (error && error.code === 'PGRST202') return 'Bulk import is not set up on the school database yet. Ask the admin to run migration 016.';
+        if (error && error.code === '42501') return 'Only an admin of the school library can import.';
+        if (error && error.code === '57014') return 'The school database took too long, so nothing was saved. Split the file into smaller ones.';
+        return friendly(error);
+    }
+    const runBulk = (rows, dryRun) => q(client().rpc('library_import_catalog', { payload: { rows }, dry_run: dryRun }));
+
+    async function previewBulk() {
+        const file = $('bulkFile').files[0];
+        if (!file) return;
+        resetBulk('Checking the file…');
+        const seq = bulkSeq;
+        try {
+            const text = await file.text();
+            $('bulkFile').value = ''; // so the same file can be chosen again after it was corrected
+            const built = B.buildPayload(window.LibraryCsv.parse(text));
+            if (built.error) { if (seq === bulkSeq) resetBulk(built.error); return; }
+            const result = built.rows.length ? await runBulk(built.rows, true) : {};
+            if (seq !== bulkSeq) return;
+            bulk = { built, problems: B.allProblems(built, result), sent: false };
+            renderBulk(result, false);
+        } catch (e) { if (seq === bulkSeq) resetBulk(e && e.name === 'NotReadableError' ? 'This file cannot be read. Choose it again.' : bulkError(e)); }
+    }
+    async function confirmBulk() {
+        if (!bulk || bulk.sent) return;
+        const seq = bulkSeq;
+        bulk.sent = true;
+        setBulkBusy(true);
+        $('bulkStatus').textContent = 'Importing…';
+        try {
+            const result = await runBulk(bulk.built.rows, false);
+            if (seq !== bulkSeq) return;
+            bulk.problems = B.allProblems(bulk.built, result);
+            setBulkBusy(false);
+            renderBulk(result, true);
+            $('bulkCancelBtn').focus();
+            await refresh();
+        } catch (e) {
+            if (seq !== bulkSeq) return;
+            bulk.sent = false;
+            setBulkBusy(false);
+            // Without an error code the answer was lost, and the rows may be saved. Sending them again is safe: they are then duplicates.
+            $('bulkStatus').textContent = `The import did not finish. ${bulkError(e)}${e && e.code ? '' : ' Then press "Import now" again: nothing is added twice.'}`;
+            $('bulkConfirmBtn').focus();
+        }
+    }
+    function renderBulk(result, done) {
+        const n = key => Number(result[key]) || 0;
+        const kinds = [['books', 'Books'], ['kits', 'Kits'], ['materials', 'Materials']];
+        const fresh = kinds.reduce((sum, [k]) => sum + n(k + '_new'), 0), known = kinds.reduce((sum, [k]) => sum + n(k + '_existing'), 0);
+        const { list, total } = bulk.problems, duplicates = result.duplicates || [];
+        const counts = `${fresh} new, ${known} already there, ${total} problem row${total === 1 ? '' : 's'}.`;
+        $('bulkStatus').textContent = done ? `Import finished: ${counts}${fresh ? ' Everything new is out of stock until a librarian adds the stock.' : ''}`
+            : fresh ? `Preview: nothing has been saved yet. ${counts}` : `Nothing new to import: ${counts}`;
+        const more = (shown, all) => all > shown ? `<li class="text-muted">and ${all - shown} more</li>` : '';
+        const section = (id, title, items, all) => all ? `<h3 class="import-subhead" id="${id}Title">${title} (${all})</h3>
+            <ul class="bulk-list" id="${id}" tabindex="0" aria-labelledby="${id}Title">${items.join('')}${more(items.length, all)}</ul>` : '';
+        const { unused } = bulk.built;
+        $('bulkPreview').innerHTML = `<table class="import-table"><thead><tr><th scope="col">What</th><th scope="col">${done ? 'Added' : 'New'}</th><th scope="col">Already there</th></tr></thead><tbody>
+            ${kinds.map(([k, label]) => `<tr><td>${label}</td><td data-count="new">${n(k + '_new')}</td><td data-count="existing">${n(k + '_existing')}</td></tr>`).join('')}</tbody></table>
+            ${unused.length ? `<p class="text-muted text-sm" id="bulkUnused">Columns that are not used: ${esc(unused.join(', '))}.</p>` : ''}
+            ${section('bulkDuplicates', 'Already there, not added again', duplicates.map(d => `<li><strong>line ${esc(d.row)}</strong>: ${d.where === 'file' ? `same as line ${esc(d.same_as_row)}` : 'already in the library'} <span class="text-muted">(${esc(d.type)}: ${esc(d.name)})</span></li>`), known)}
+            ${section('bulkProblems', 'Problem rows, not imported', list.map(p => `<li><strong>line ${esc(p.line)}</strong>: ${esc(p.message)}</li>`), total)}`;
+        $('bulkConfirmBtn').hidden = done || !fresh;
+        $('bulkProblemsBtn').hidden = !list.length;
+        $('bulkCancelBtn').textContent = done || !fresh ? 'Close' : 'Cancel';
+        $('bulkActions').hidden = false;
+    }
+
     // ---------- Mode ----------
     function renderAllCloud() {
         renderDashboard(); renderCatalog(); renderTransactions(); renderReservations(); renderBorrowed(); renderStudentsPage();
@@ -653,9 +784,13 @@
         resetStudents();
         document.body.classList.add('cloud-mode');
         setTxOptions(true);
+        setCatalogOptions(true);
         $('cloudSchoolName').textContent = window.LibrarianSignin.getSchoolName() || 'your school';
         closeImport();
         refreshImportVisibility();
+        showBulk(false);
+        resetBulk();
+        askBulkAdmin();
         return refresh();
     }
     function leave() {
@@ -664,8 +799,11 @@
         Object.assign(data, blank());
         resetStudents();
         pendingImport = null;
+        showBulk(false);
+        resetBulk();
         document.body.classList.remove('cloud-mode');
         setTxOptions(false);
+        setCatalogOptions(false);
         state.supabaseConnected = false;
     }
 
@@ -682,6 +820,17 @@
     });
     $('importLocalBtn').onclick = previewImport;
     $('importBannerBtn').onclick = () => { document.querySelector('#mainNav button[data-page="settings"]').click(); previewImport(); };
+    $('bulkOpenBtn').onclick = () => {
+        document.querySelector('#mainNav button[data-page="settings"]').click();
+        $('bulkImport').scrollIntoView();
+        $('bulkChooseBtn').focus({ preventScroll: true });
+    };
+    $('bulkTemplateBtn').onclick = () => downloadCSV(B.templateRows(), 'library_import_template.csv');
+    $('bulkChooseBtn').onclick = () => $('bulkFile').click();
+    $('bulkFile').onchange = previewBulk;
+    $('bulkConfirmBtn').onclick = confirmBulk;
+    $('bulkProblemsBtn').onclick = () => downloadCSV(B.problemRows(bulk.built, bulk.problems.list), 'library_import_problems.csv');
+    $('bulkCancelBtn').onclick = () => { resetBulk(); $('bulkChooseBtn').focus(); };
     $('cloudRefreshBtn').onclick = () => refresh().then(() => toast('Refreshed.', 'info'));
 
     window.LibraryCloud = {

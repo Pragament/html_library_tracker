@@ -887,6 +887,17 @@
         /* School library on Supabase (librarians signed in with the school PIN + email) */
         body.cloud-mode .local-only, body:not(.cloud-mode) .cloud-only { display: none !important; }
         .cloud-actions { white-space: nowrap; }
+        .badge-out { background: var(--gray-700); color: white; white-space: nowrap; }
+        .cloud-stock-note { font-size: 13px; color: var(--gray-500); margin: -10px 0 20px; text-align: center; }
+        @media (max-width: 600px) {
+            /* Phones: each catalog row is a small block, so the status and buttons are seen without scrolling sideways. */
+            body.cloud-mode #page-catalog thead, body.cloud-mode #page-catalog .cloud-blank { display: none; }
+            body.cloud-mode #page-catalog table, body.cloud-mode #page-catalog tbody,
+            body.cloud-mode #page-catalog tr, body.cloud-mode #page-catalog td { display: block; }
+            body.cloud-mode #page-catalog tr { padding: 10px 0; border-bottom: 1px solid var(--gray-200); }
+            body.cloud-mode #page-catalog td { padding: 3px 0; border: none; overflow-wrap: anywhere; }
+            body.cloud-mode #page-catalog .cloud-actions { white-space: normal; }
+        }
         .cloud-overdue-note { color: var(--danger); font-weight: 600; font-size: 13px; padding: 4px 0 8px; }
         .import-banner { border-left: 4px solid var(--primary); margin-bottom: 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
         .import-headline { font-weight: 600; margin: 12px 0 8px; }
@@ -894,6 +905,18 @@
         .import-subhead { font-size: 13px; margin: 12px 0 6px; }
         .import-unmatched { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; font-size: 13px; }
         .import-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+        /* Bulk import (admins) */
+        #bulkImport { scroll-margin-top: 170px; } /* below the fixed top bar */
+        #bulkPreview th + th { text-align: center; }
+        .bulk-stock { font-size: 14px; font-weight: 600; color: var(--gray-700); margin-bottom: 8px; }
+        .bulk-help { font-size: 13px; color: var(--gray-600); }
+        .bulk-help summary { cursor: pointer; }
+        .bulk-help ul { margin: 6px 0 0 18px; }
+        #bulkImport .import-actions + p { margin-top: 6px; }
+        #bulkImport .btn:disabled { opacity: 0.5; cursor: default; }
+        #bulkStatus, #bulkPreview { overflow-wrap: anywhere; }
+        .bulk-list { list-style: none; max-height: 220px; overflow-y: auto; border: 1px solid var(--gray-200); border-radius: var(--radius-sm); padding: 6px 12px; font-size: 13px; }
+        .bulk-list li { padding: 3px 0; }
         /* Student: my loans, my reservations, reserve */
         #studentSsoPage .login-card { max-width: 640px; }
         .student-lib { text-align: left; margin-top: 16px; }
@@ -1035,6 +1058,7 @@
                         <div class="stat-card"><div class="number" id="statBorrowed">0</div><div class="label">Borrowed</div></div>
                         <div class="stat-card"><div class="number" id="statAvailable">0</div><div class="label">Available</div></div>
                     </div>
+                    <p class="cloud-stock-note cloud-only" id="outOfStockNote" hidden></p>
 
                     <div class="grid-2">
                         <div class="card">
@@ -1097,7 +1121,8 @@
                         </select>
                         <button class="btn btn-primary" onclick="openAddBook()">+ Add Book</button>
                         <button class="btn btn-outline btn-sm" onclick="exportBooksCSV()">⬇ Export CSV</button>
-                        <button class="btn btn-outline btn-sm local-only" onclick="importBooksCSV()">⬆ Import CSV</button>
+                        <button type="button" class="btn btn-outline btn-sm cloud-only" id="bulkOpenBtn" hidden>⬆ Import</button>
+                        <span class="text-muted text-sm local-only">Books are now imported by an admin after "Librarian: school PIN + email".</span>
                     </div>
                     <div class="table-wrap">
                         <div class="table-scroll">
@@ -1211,17 +1236,46 @@
                             <div id="importPreview" aria-live="polite"></div>
                         </div>
                     </div>
+                    <!-- Only for admins of the school library (library_is_admin); see library-cloud.js -->
+                    <section class="settings-group cloud-only" id="bulkImport" aria-labelledby="bulkTitle" hidden>
+                        <h2 class="label" id="bulkTitle">📚 Bulk import</h2>
+                        <div class="desc">Add many books, kits and materials from one CSV file (at most 5000 rows). You see a preview first, and nothing is saved before <strong>Import now</strong>. What is already in the library is not added again or changed.</div>
+                        <p class="bulk-stock">Stock starts at 0. Librarians add the stock later.</p>
+                        <details class="bulk-help">
+                            <summary>Columns of the file</summary>
+                            <ul>
+                                <li><strong>type</strong>: book, kit or material. A file with a <strong>title</strong> column and no type column is a list of books.</li>
+                                <li><strong>name</strong> (or <strong>title</strong>): needed in every row.</li>
+                                <li><strong>author, isbn, tags, unit, class, subject, contents</strong>: may be empty. Put a semicolon between tags: fiction;class6</li>
+                                <li><strong>returnable</strong>: yes or no. Empty means yes.</li>
+                                <li>A stock, quantity or copies column is not used.</li>
+                            </ul>
+                        </details>
+                        <div class="import-actions">
+                            <button type="button" class="btn btn-outline" id="bulkTemplateBtn">⬇ Download template</button>
+                            <button type="button" class="btn btn-primary" id="bulkChooseBtn">📄 Choose CSV file</button>
+                            <input type="file" id="bulkFile" accept=".csv,text/csv" aria-label="CSV file to import" hidden>
+                        </div>
+                        <p class="text-muted text-sm">The template has three example rows. Replace them with your own.</p>
+                        <p class="import-headline" id="bulkStatus" role="status" aria-live="polite"></p>
+                        <div id="bulkPreview"></div>
+                        <div class="import-actions" id="bulkActions" hidden>
+                            <button type="button" class="btn btn-success" id="bulkConfirmBtn">✅ Import now</button>
+                            <button type="button" class="btn btn-outline" id="bulkProblemsBtn">⬇ Download problem rows</button>
+                            <button type="button" class="btn btn-outline" id="bulkCancelBtn">Cancel</button>
+                        </div>
+                    </section>
                     <div class="settings-group local-only">
                         <div class="label">🏫 School library database</div>
                         <div class="desc">To keep books and loans in your school's database, sign out and use <strong>Librarian: school PIN + email</strong>. The school PIN finds the database; there is nothing to type here.</div>
                     </div>
                     <div class="settings-group">
                         <div class="label">📁 Data Management</div>
-                        <div class="desc local-only">Export or import your library data as CSV.</div>
+                        <div class="desc local-only">Export your library data, or import students, as CSV.</div>
                         <div class="desc cloud-only">Download the school catalog (every copy, with who has it) as CSV.</div>
                         <div style="display:flex;gap:10px;flex-wrap:wrap;">
                             <button class="btn btn-outline local-only" onclick="exportAllCSV()">📤 Export All CSV</button>
-                            <button class="btn btn-outline local-only" onclick="importAllCSV()">📥 Import All CSV</button>
+                            <button class="btn btn-outline local-only" onclick="importAllCSV()">📥 Import students CSV</button>
                             <button class="btn btn-danger btn-sm local-only" onclick="clearAllData()">🗑 Clear Local Data</button>
                             <button class="btn btn-outline cloud-only" onclick="exportBooksCSV()">📤 Export catalog CSV</button>
                         </div>
@@ -1584,6 +1638,11 @@
             container.appendChild(el);
             setTimeout(() => { el.style.opacity = '0';
                 setTimeout(() => el.remove(), 300); }, 3500);
+        }
+
+        // Book and student text can come from a CSV file or a server: escape it before it goes into the page.
+        function escapeHtml(value) {
+            return window.LibraryImport.escapeHtml(value);
         }
 
         // ========================================================================
@@ -1995,7 +2054,7 @@ async function renderStudentDashboard() {
             <div style="padding:12px;margin-bottom:10px;border-radius:8px;
                 border-left:5px solid ${color};
                 background:${color === 'red' ? '#fee2e2' : color === 'yellow' ? '#fef3c7' : '#dcfce7'};">
-                <strong>${book ? book.title : 'Unknown book'}</strong>
+                <strong>${escapeHtml(book ? book.title : 'Unknown book')}</strong>
                 <p>Due: ${due ? due.toLocaleDateString() : 'Not set'}</p>
                 <strong>${status}</strong>
             </div>
@@ -2017,7 +2076,7 @@ async function renderStudentDashboard() {
 
         return `
             <div style="padding:10px;border-bottom:1px solid #ddd;">
-                <strong>${book ? book.title : 'Book not found'}</strong>
+                <strong>${escapeHtml(book ? book.title : 'Book not found')}</strong>
                 <p>Borrowed on: ${new Date(tx.created_at).toLocaleDateString()}</p>
                 <p>Returned on: ${new Date(tx.returned_at).toLocaleDateString()}</p>
                 <span style="color:green;">Returned</span>
@@ -2036,7 +2095,7 @@ async function renderStudentDashboard() {
 
                 return `
                     <div style="padding:10px;border-bottom:1px solid #ddd;">
-                        <strong>${book ? book.title : 'Book not found'}</strong>
+                        <strong>${escapeHtml(book ? book.title : 'Book not found')}</strong>
                         <p>Status: ${r.status}</p>
                         <p>Reserved on: ${new Date(r.created_at).toLocaleDateString()}</p>
                     </div>
@@ -2053,11 +2112,11 @@ async function renderStudentDashboard() {
         catalog.length
             ? catalog.map(b => `
                 <div style="padding:10px;border-bottom:1px solid #ddd;">
-                    <strong>${b.title}</strong>
-                    <p>${b.author || 'Unknown author'}</p>
+                    <strong>${escapeHtml(b.title)}</strong>
+                    <p>${escapeHtml(b.author || 'Unknown author')}</p>
                     <span style="color:green;">Available</span>
                     <button class="btn btn-primary btn-sm"
-                        onclick="reserveBook('${b.id}')">
+                        data-id="${escapeHtml(b.id)}" onclick="reserveBook(this.dataset.id)">
                         📅 Reserve Book
                     </button>
                 </div>
@@ -2285,9 +2344,9 @@ async function renderAdminReservations() {
 
             return `
                 <div style="padding:12px;border-bottom:1px solid #ddd;">
-                    <strong>${book ? book.title : 'Book not found'}</strong>
-                    <p>Student: ${student ? student.name : 'Unknown'}</p>
-                    <p>Admission No: ${student ? student.admission_number : 'Unknown'}</p>
+                    <strong>${escapeHtml(book ? book.title : 'Book not found')}</strong>
+                    <p>Student: ${escapeHtml(student ? student.name : 'Unknown')}</p>
+                    <p>Admission No: ${escapeHtml(student ? student.admission_number : 'Unknown')}</p>
                     <p>Status: ${r.status}</p>
 
                     ${r.status === 'pending' ? `
@@ -2357,9 +2416,9 @@ async function renderActiveBorrowedBooks() {
 
             return `
                 <div style="padding:12px;border-bottom:1px solid #ddd;">
-                    <strong>${book ? book.title : 'Unknown book'}</strong>
-                    <p>Student: ${student ? student.name : 'Unknown'}</p>
-                    <p>Admission No: ${student ? student.admission_number : 'Unknown'}</p>
+                    <strong>${escapeHtml(book ? book.title : 'Unknown book')}</strong>
+                    <p>Student: ${escapeHtml(student ? student.name : 'Unknown')}</p>
+                    <p>Admission No: ${escapeHtml(student ? student.admission_number : 'Unknown')}</p>
                     <p>Due Date: ${tx.due_date ? new Date(tx.due_date).toLocaleDateString() : '-'}</p>
                     <button class="btn btn-warning btn-sm"
                         onclick="returnBorrowedBook('${tx.id}')">
@@ -2456,10 +2515,10 @@ function renderStudentsPage() {
             <tbody>
                 ${filtered.map(s => `
                     <tr>
-                        <td>${s.admissionNumber || s.id}</td>
-                        <td>${s.name}</td>
-                        <td>${s.class || '-'}</td>
-                        <td>${s.phone || '-'}</td>
+                        <td>${escapeHtml(s.admissionNumber || s.id)}</td>
+                        <td>${escapeHtml(s.name)}</td>
+                        <td>${escapeHtml(s.class || '-')}</td>
+                        <td>${escapeHtml(s.phone || '-')}</td>
                     </tr>
                 `).join('')}
             </tbody>
@@ -2486,8 +2545,8 @@ function renderDashboard() {
                     const student = state.students.find(s => s.id === tx.studentId);
                     const icon = tx.type === 'borrow' ? '📤' : '📥';
                     return `<div style="padding:6px 0;border-bottom:1px solid var(--gray-100);font-size:13px;">
-                                ${icon} <strong>${book ? book.title : 'Unknown'}</strong>
-                                → ${student ? student.name : 'Unknown'}
+                                ${icon} <strong>${escapeHtml(book ? book.title : 'Unknown')}</strong>
+                                → ${escapeHtml(student ? student.name : 'Unknown')}
                                 <span class="text-muted text-sm">(${tx.type})</span>
                                 <span class="text-muted text-sm" style="float:right;">${new Date(tx.createdAt).toLocaleString()}</span>
                             </div>`;
@@ -2514,8 +2573,8 @@ function renderDashboard() {
             }
             container.innerHTML = list.slice(0, 20).map(s =>
                 `<div style="padding:4px 0;border-bottom:1px solid var(--gray-100);font-size:13px;display:flex;justify-content:space-between;">
-                            <span><span class="tag tag-@">@${s.id}</span> ${s.name}</span>
-                            <span class="text-muted text-sm">${s.class || ''}</span>
+                            <span><span class="tag tag-@">@${escapeHtml(s.id)}</span> ${escapeHtml(s.name)}</span>
+                            <span class="text-muted text-sm">${escapeHtml(s.class || '')}</span>
                         </div>`
             ).join('');
             if (list.length > 20) {
@@ -2610,17 +2669,17 @@ async function loadAdminCatalog() {
             tbody.innerHTML = list.map(b => {
                 const statusBadge = b.status === 'available' ? 'badge-available' :
                     b.status === 'borrowed' ? 'badge-borrowed' : 'badge-archived';
-                const tags = (b.tags || []).map(t => `<span class="tag tag-#">#${t}</span>`).join(' ');
+                const tags = (b.tags || []).map(t => `<span class="tag tag-#">#${escapeHtml(t)}</span>`).join(' ');
                 const student = b.borrowedBy ? state.students.find(s => s.id === b.borrowedBy) : null;
                 return `<tr>
-                            <td><strong>${b.title}</strong>${b.isbn ? `<br><span class="text-muted text-sm">ISBN: ${b.isbn}</span>` : ''}</td>
-                            <td>${b.author || '—'}</td>
-                            <td><span class="badge ${statusBadge}">${b.status}</span></td>
+                            <td><strong>${escapeHtml(b.title)}</strong>${b.isbn ? `<br><span class="text-muted text-sm">ISBN: ${escapeHtml(b.isbn)}</span>` : ''}</td>
+                            <td>${escapeHtml(b.author || '—')}</td>
+                            <td><span class="badge ${statusBadge}">${escapeHtml(b.status)}</span></td>
                             <td>${tags || '—'}</td>
-                            <td>${student ? `${student.name} (@${student.id})` : '—'}</td>
+                            <td>${student ? `${escapeHtml(student.name)} (@${escapeHtml(student.id)})` : '—'}</td>
                             <td>
-                                <button class="btn btn-sm btn-outline" onclick="editBook('${b.id}')">✏️</button>
-                                <button class="btn btn-sm btn-danger" onclick="archiveBook('${b.id}')">📦</button>
+                                <button class="btn btn-sm btn-outline" data-id="${escapeHtml(b.id)}" onclick="editBook(this.dataset.id)">✏️</button>
+                                <button class="btn btn-sm btn-danger" data-id="${escapeHtml(b.id)}" onclick="archiveBook(this.dataset.id)">📦</button>
                             </td>
                         </tr>`;
             }).join('');
@@ -2677,8 +2736,8 @@ async function loadAdminCatalog() {
                 const status = tx.archived ? 'Archived' : 'Active';
                 const statusBadge = tx.archived ? 'badge-archived' : 'badge-available';
                 return `<tr>
-                            <td>${book ? book.title : '❌ Deleted'}</td>
-                            <td>${student ? `${student.name} (@${student.id})` : '❌ Unknown'}</td>
+                            <td>${escapeHtml(book ? book.title : '❌ Deleted')}</td>
+                            <td>${student ? `${escapeHtml(student.name)} (@${escapeHtml(student.id)})` : '❌ Unknown'}</td>
                             <td>${icon} ${tx.type}</td>
                             <td>${new Date(tx.createdAt).toLocaleString()}</td>
                             <td>${tx.createdBy || 'system'}</td>
@@ -2966,34 +3025,31 @@ function importStudentsCSV() {
 
         reader.onload = function(ev) {
             try {
-                const lines = ev.target.result.split('\n').filter(l => l.trim());
-                const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
+                const { headers, rows, errors } = window.LibraryCsv.parse(ev.target.result);
 
-                const idIdx = headers.findIndex(h =>
+                const idCol = headers.find(h =>
                     h.includes('admission') || h === 'admin' || h === 'id'
                 );
-                const nameIdx = headers.findIndex(h => h.includes('name'));
-                const classIdx = headers.findIndex(h => h.includes('class'));
-                const phoneIdx = headers.findIndex(h =>
+                const nameCol = headers.find(h => h.includes('name'));
+                const classCol = headers.find(h => h.includes('class'));
+                const phoneCol = headers.find(h =>
                     h.includes('phone') || h.includes('mobile') || h.includes('ph-1')
                 );
 
-                if (idIdx === -1 || nameIdx === -1) {
+                if (idCol === undefined || nameCol === undefined) {
                     toast('CSV needs admission and name columns.', 'error');
                     return;
                 }
 
                 let count = 0;
 
-                for (let i = 1; i < lines.length; i++) {
-                    const cols = lines[i].split(',').map(c => c.trim());
+                for (const { values } of rows) {
+                    const id = values[idCol].trim();
+                    const name = values[nameCol];
+                    const cls = classCol !== undefined ? values[classCol] : '';
+                    const phone = phoneCol !== undefined ? values[phoneCol].trim() : '';
 
-                    const id = cols[idIdx] || '';
-                    const name = cols[nameIdx] || '';
-                    const cls = classIdx !== -1 ? cols[classIdx] || '' : '';
-                    const phone = phoneIdx !== -1 ? cols[phoneIdx] || '' : '';
-
-                    if (!id || !name) continue;
+                    if (!id || !name.trim()) continue;
 
                     const existing = state.students.find(s =>
                         String(s.id).trim().toLowerCase() === id.toLowerCase()
@@ -3022,6 +3078,7 @@ function importStudentsCSV() {
                 saveData();
                 renderAll();
                 toast(`Imported ${count} students successfully.`, 'success');
+                warnCsvErrors(errors);
 
             } catch (err) {
                 toast('CSV error: ' + err.message, 'error');
@@ -3359,7 +3416,7 @@ function importStudentsCSV() {
                     return;
                 }
                 list.innerHTML = filtered.slice(0, 12).map(item =>
-                    `<div class="item" data-value="${item.value}" data-type="${item.type}">${item.label}</div>`
+                    `<div class="item" data-value="${escapeHtml(item.value)}" data-type="${item.type}">${escapeHtml(item.label)}</div>`
                 ).join('');
                 list.classList.add('open');
 
@@ -3490,7 +3547,7 @@ function importStudentsCSV() {
         }
 
         function downloadCSV(rows, filename) {
-            const csv = rows.map(row => row.join(',')).join('\n');
+            const csv = window.LibraryCsv.stringify(rows);
             const blob = new Blob([csv], { type: 'text/csv' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -3500,150 +3557,48 @@ function importStudentsCSV() {
             URL.revokeObjectURL(url);
         }
 
-async function importBooksCSV() {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.csv';
+        // The rows of a file with quote mistakes are still imported; this tells the librarian which line to check.
+        function warnCsvErrors(errors) {
+            if (!errors.length) return;
+            const more = errors.length > 1 ? ` (${errors.length - 1} more like this)` : '';
+            toast(`Please check line ${errors[0].line} of your CSV file. ${errors[0].message}${more}`, 'warning');
+        }
 
-    input.onchange = async function(e) {
-        const file = e.target.files[0];
-        if (!file) return;
-
-        const reader = new FileReader();
-
-        reader.onload = async function(ev) {
-            try {
-                const text = ev.target.result;
-                const lines = text.split('\n').filter(l => l.trim());
-                const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
-
-                const idIdx = headers.indexOf('id');
-                const titleIdx = headers.indexOf('title');
-                const authorIdx = headers.indexOf('author');
-                const isbnIdx = headers.indexOf('isbn');
-                const statusIdx = headers.indexOf('status');
-                const tagsIdx = headers.indexOf('tags');
-
-                if (titleIdx === -1) {
-                    toast('CSV must have "title" column.', 'error');
-                    return;
-                }
-
-                const currentUser = auth.currentUser;
-
-                if (!currentUser) {
-                    toast('Please sign in with Google first.', 'error');
-                    return;
-                }
-
-                const token = await currentUser.getIdToken();
-                let count = 0;
-
-                for (let i = 1; i < lines.length; i++) {
-                    const cols = lines[i].split(',').map(c => c.trim());
-                    const title = cols[titleIdx] || '';
-
-                    if (!title) continue;
-
-                    const id = idIdx !== -1 && cols[idIdx]
-                        ? cols[idIdx]
-                        : 'bk_' + Date.now() + '_' + i;
-
-                    const existing = state.books.find(b => b.id === id);
-
-                    const bookData = {
-                        title,
-                        author: authorIdx !== -1 ? cols[authorIdx] || '' : '',
-                        isbn: isbnIdx !== -1 ? cols[isbnIdx] || '' : '',
-                        status: statusIdx !== -1 ? cols[statusIdx] || 'available' : 'available',
-                        tags: tagsIdx !== -1 ? cols[tagsIdx].split(';').filter(t => t) : []
-                    };
-
-                    const response = await fetch(
-                        existing
-                            ? `http://localhost:3000/api/books/${encodeURIComponent(id)}`
-                            : 'http://localhost:3000/api/books',
-                        {
-                            method: existing ? 'PUT' : 'POST',
-                            headers: {
-                                'Content-Type': 'application/json',
-                                'Authorization': 'Bearer ' + token
-                            },
-                            body: JSON.stringify(bookData)
-                        }
-                    );
-
-                    const result = await response.json();
-
-                    if (!response.ok || !result.success) {
-                        throw new Error(result.error || 'Unable to import book: ' + title);
-                    }
-
-                    count++;
-                }
-
-                await loadAdminCatalog();
-                renderAll();
-
-                toast(`Imported ${count} books into Supabase successfully.`, 'success');
-
-            } catch (err) {
-                console.error('CSV import error:', err);
-                toast('CSV import error: ' + err.message, 'error');
-            }
-        };
-
-        reader.readAsText(file);
-    };
-
-    input.click();
-}
-
-
+        // Students only. Books are imported by an admin on the school database (library-cloud.js).
         function importAllCSV() {
-            // Import books, students, transactions - prompt for each
-            importBooksCSV();
-            setTimeout(() => {
-                const input2 = document.createElement('input');
-                input2.type = 'file';
-                input2.accept = '.csv';
-                input2.onchange = function(e) {
-                    const file = e.target.files[0];
-                    if (!file) return;
-                    const reader = new FileReader();
-                    reader.onload = function(ev) {
-                        try {
-                            const text = ev.target.result;
-                            const lines = text.split('\n').filter(l => l.trim());
-                            const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
-                            const idIdx = headers.indexOf('id');
-                            const nameIdx = headers.indexOf('name');
-                            const classIdx = headers.indexOf('class');
-                            if (idIdx === -1 || nameIdx === -1) { toast('Students CSV must have "id" and "name".',
-                                    'error'); return; }
-                            let count = 0;
-                            for (let i = 1; i < lines.length; i++) {
-                                const cols = lines[i].split(',').map(c => c.trim());
-                                const id = cols[idIdx] || '';
-                                const name = cols[nameIdx] || '';
-                                if (!id || !name) continue;
-                                const existing = state.students.find(s => s.id === id);
-                                const student = { id, name, class: classIdx !== -1 ? cols[classIdx] || '' : '',
-                                    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-                                if (existing) Object.assign(existing, student);
-                                else state.students.push(student);
-                                count++;
-                            }
-                            saveData();
-                            renderAll();
-                            toast(`✅ Imported ${count} students.`, 'success');
-                        } catch (err) { toast('❌ Student CSV error: ' + err.message, 'error'); }
-                    };
-                    reader.readAsText(file);
+            const input2 = document.createElement('input');
+            input2.type = 'file';
+            input2.accept = '.csv';
+            input2.onchange = function(e) {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = function(ev) {
+                    try {
+                        const { headers, rows, errors } = window.LibraryCsv.parse(ev.target.result);
+                        if (!headers.includes('id') || !headers.includes('name')) { toast('Students CSV must have "id" and "name".',
+                                'error'); return; }
+                        let count = 0;
+                        for (const { values } of rows) {
+                            const id = values.id.trim();
+                            const name = values.name;
+                            if (!id || !name.trim()) continue;
+                            const existing = state.students.find(s => s.id === id);
+                            const student = { id, name, class: values.class || '',
+                                createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+                            if (existing) Object.assign(existing, student);
+                            else state.students.push(student);
+                            count++;
+                        }
+                        saveData();
+                        renderAll();
+                        toast(`✅ Imported ${count} students.`, 'success');
+                        warnCsvErrors(errors);
+                    } catch (err) { toast('❌ Student CSV error: ' + err.message, 'error'); }
                 };
-                input2.click();
-            }, 500);
-            toast('📥 Please select books CSV first, then students CSV.', 'info');
+                reader.readAsText(file);
+            };
+            input2.click();
         }
 
         // ========================================================================
@@ -3713,6 +3668,8 @@ async function importBooksCSV() {
     <!-- School PIN sign-in: librarians (Supabase email + password, library-cloud.js) and students (sso.technikh.com) -->
     <script src="school-connection.js"></script>
     <script src="library-import.js"></script>
+    <script src="library-csv.js"></script>
+    <script src="library-catalog-import.js"></script>
     <script src="library-cloud.js"></script>
     <script src="librarian-signin.js"></script>
     <script type="module" src="library-student-sso.js"></script>
